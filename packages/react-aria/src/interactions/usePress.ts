@@ -186,6 +186,78 @@ const LINK_CLICKED = Symbol('linkClicked');
 const STYLE_ID = 'react-aria-pressable-style';
 const PRESSABLE_ATTRIBUTE = 'data-react-aria-pressable';
 
+const labelClickWindows = new WeakSet<Window>();
+let forwardedLabelControl: Element | null = null;
+let forwardedLabelClickEvent: MouseEvent | null = null;
+
+function getNativeEventTarget(e: Event): EventTarget | null {
+  if (typeof e.composedPath === 'function') {
+    let path = e.composedPath();
+    if (path.length > 0) {
+      return path[0];
+    }
+  }
+  return getEventTarget(e);
+}
+
+function getClickedLabel(e: MouseEvent): HTMLLabelElement | null {
+  if (typeof e.composedPath === 'function') {
+    for (let node of e.composedPath()) {
+      if ((node as Element)?.nodeType === 1 && (node as Element).tagName === 'LABEL') {
+        return node as HTMLLabelElement;
+      }
+    }
+  }
+  let target = getEventTarget(e) as Element | null;
+  return target?.closest?.('label') ?? null;
+}
+
+function resetForwardedLabelControl() {
+  forwardedLabelControl = null;
+  forwardedLabelClickEvent = null;
+}
+
+function onWindowClickCapture(e: MouseEvent) {
+  if (forwardedLabelControl && e.isTrusted && getNativeEventTarget(e) === forwardedLabelControl) {
+    forwardedLabelClickEvent = e;
+    forwardedLabelControl = null;
+  } else {
+    resetForwardedLabelControl();
+  }
+}
+
+function onWindowClickBubble(e: MouseEvent) {
+  if (forwardedLabelClickEvent === e) {
+    forwardedLabelClickEvent = null;
+    return;
+  }
+
+  if (e.isTrusted && !e.defaultPrevented) {
+    let label = getClickedLabel(e);
+    let control = label?.control;
+    if (
+      control &&
+      !nodeContains(control, getNativeEventTarget(e) as Node | null) &&
+      !(control as HTMLButtonElement).disabled
+    ) {
+      forwardedLabelControl = control;
+    }
+  }
+}
+
+function setupLabelClickListener(win: Window | null | undefined) {
+  if (!win || labelClickWindows.has(win)) {
+    return;
+  }
+
+  labelClickWindows.add(win);
+  win.addEventListener('click', onWindowClickCapture, true);
+  win.addEventListener('click', onWindowClickBubble, false);
+  win.addEventListener('pointerdown', resetForwardedLabelControl, true);
+  win.addEventListener('mousedown', resetForwardedLabelControl, true);
+  win.addEventListener('keydown', resetForwardedLabelControl, true);
+}
+
 /**
  * Handles press interactions across mouse, touch, keyboard, and screen readers.
  * It normalizes behavior across browsers and platforms, and handles many nuances
@@ -470,20 +542,28 @@ export function usePress(props: PressHookProps): PressResult {
           // the key event's default behavior, and unlike element.click() it is always trusted.
           let isDefaultKeyboardClick =
             e.nativeEvent.isTrusted && state.defaultKeyboardClickEvent?.defaultPrevented === false;
+          let isForwardedLabelClick = e.nativeEvent === forwardedLabelClickEvent;
 
-          // If triggered from a screen reader or by using element.click(),
-          // trigger as if it were a keyboard click.
+          // If triggered from a screen reader, by using element.click(), or forwarded from a <label>,
+          // trigger press events directly since no pointerdown occurred on the target.
           if (
             !state.ignoreEmulatedMouseEvents &&
             !isDefaultKeyboardClick &&
             !state.isPressed &&
-            (state.pointerType === 'virtual' || isVirtualClick(e.nativeEvent))
+            (state.pointerType === 'virtual' ||
+              isVirtualClick(e.nativeEvent) ||
+              isForwardedLabelClick)
           ) {
-            let stopPressStart = triggerPressStart(e, 'virtual');
+            let pointerType: PointerType =
+              isVirtualClick(e.nativeEvent) ||
+              (!isForwardedLabelClick && state.pointerType === 'virtual')
+                ? 'virtual'
+                : ((e.nativeEvent as PointerEvent).pointerType as PointerType) || 'virtual';
+            let stopPressStart = triggerPressStart(e, pointerType);
             // oxlint-disable-next-line react-hooks/rules-of-hooks
-            let stopPressUp = triggerPressUpEvent(e, 'virtual');
+            let stopPressUp = triggerPressUpEvent(e, pointerType);
             // oxlint-disable-next-line react-hooks/rules-of-hooks
-            let stopPressEnd = triggerPressEndEvent(e, 'virtual');
+            let stopPressEnd = triggerPressEndEvent(e, pointerType);
             triggerClick(e);
             shouldStopPropagation = stopPressStart && stopPressUp && stopPressEnd;
           } else if (state.isPressed && state.pointerType !== 'keyboard') {
@@ -1001,6 +1081,10 @@ export function usePress(props: PressHookProps): PressResult {
     triggerClick,
     triggerSyntheticClick
   ]);
+
+  useEffect(() => {
+    setupLabelClickListener(getOwnerWindow(domRef?.current));
+  }, [domRef]);
 
   // Avoid onClick delay for double tap to zoom by default.
   useEffect(() => {

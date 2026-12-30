@@ -12,8 +12,11 @@
 
 import {Button} from '../src/Button';
 import {describe, expect, it, vi} from 'vitest';
+import {Menu, MenuItem, MenuTrigger} from '../src/Menu';
+import {Popover} from '../src/Popover';
 import React from 'react';
 import {render} from 'vitest-browser-react';
+import {usePress} from 'react-aria/usePress';
 import {userEvent} from 'vitest/browser';
 
 describe('Button keyboard activation', () => {
@@ -123,5 +126,119 @@ describe('Button keyboard activation', () => {
         nativeEvent: expect.objectContaining({isTrusted: true, detail: 0, pointerType: ''})
       })
     );
+  });
+});
+
+describe('Button label activation', () => {
+  it('should press a button when clicking its associated <label htmlFor>', async () => {
+    let onPress = vi.fn();
+    let onClick = vi.fn();
+    let {getByRole, getByText} = await render(
+      <div>
+        <label htmlFor="theme-button">Theme</label>
+        <Button id="theme-button" onPress={onPress} onClick={onClick}>
+          Light
+        </Button>
+      </div>
+    );
+
+    let button = getByRole('button');
+    await userEvent.click(getByText('Theme'));
+    await expect.element(button).toHaveFocus();
+    expect(onPress).toHaveBeenCalledTimes(1);
+    expect(onClick).toHaveBeenCalledTimes(1);
+    let expectedPointerType = onClick.mock.calls[0][0].nativeEvent.pointerType || 'virtual';
+    expect(onPress).toHaveBeenLastCalledWith(
+      expect.objectContaining({pointerType: expectedPointerType})
+    );
+  });
+
+  it('should open a menu when clicking a <label htmlFor> pointing at its trigger button', async () => {
+    let {getByRole, getByText} = await render(
+      <div>
+        <label htmlFor="theme-menu">Theme</label>
+        <MenuTrigger>
+          <Button id="theme-menu">Light</Button>
+          <Popover>
+            <Menu>
+              <MenuItem id="light">Light</MenuItem>
+              <MenuItem id="dark">Dark</MenuItem>
+            </Menu>
+          </Popover>
+        </MenuTrigger>
+      </div>
+    );
+
+    await userEvent.click(getByText('Theme'));
+    await expect.element(getByRole('menu')).toBeVisible();
+  });
+
+  it('should press a button once when clicking a wrapping <label> or the button itself', async () => {
+    let onPress = vi.fn();
+    let onClick = vi.fn();
+    let {getByRole, getByText} = await render(
+      // oxlint-disable-next-line jsx-a11y/label-has-associated-control
+      <label>
+        <span>Theme</span>
+        <Button onPress={onPress} onClick={onClick}>
+          Light
+        </Button>
+      </label>
+    );
+
+    let button = getByRole('button');
+    await userEvent.click(getByText('Theme'));
+    await expect.element(button).toHaveFocus();
+    expect(onPress).toHaveBeenCalledTimes(1);
+    expect(onClick).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(button);
+    expect(onPress).toHaveBeenCalledTimes(2);
+    expect(onClick).toHaveBeenCalledTimes(2);
+  });
+
+  it('should not press a disabled button when clicking its <label htmlFor>', async () => {
+    let onPress = vi.fn();
+    let onClick = vi.fn();
+    let {getByText} = await render(
+      <div>
+        <label htmlFor="disabled-button">Theme</label>
+        <Button id="disabled-button" isDisabled onPress={onPress} onClick={onClick}>
+          Light
+        </Button>
+      </div>
+    );
+
+    await userEvent.click(getByText('Theme'), {force: true});
+    expect(onPress).not.toHaveBeenCalled();
+    expect(onClick).not.toHaveBeenCalled();
+  });
+
+  it('should not fire onPress after shouldCancelOnPointerExit cancels a direct press on a labeled button', async () => {
+    let onPress = vi.fn();
+    function CancelableButton() {
+      let ref = React.useRef<HTMLButtonElement>(null);
+      let {pressProps} = usePress({onPress, shouldCancelOnPointerExit: true, ref});
+      return (
+        <div>
+          <label htmlFor="cancelable-button">Theme</label>
+          <button id="cancelable-button" ref={ref} {...pressProps}>
+            Light
+          </button>
+        </div>
+      );
+    }
+
+    let {getByRole, getByText} = await render(<CancelableButton />);
+    let button = getByRole('button');
+    let label = getByText('Theme');
+
+    // Drag off the button to cancel via shouldCancelOnPointerExit, then back onto it and release.
+    await userEvent.dragAndDrop(button, label);
+    expect(onPress).not.toHaveBeenCalled();
+
+    // Subsequently clicking the label still triggers onPress.
+    await userEvent.click(label);
+    expect(onPress).toHaveBeenCalledTimes(1);
   });
 });
